@@ -27,7 +27,7 @@
  * the cloud cameras saw, with every occurrence, and lets you name each person.
  */
 
-const CARD_VERSION = "0.5.0";
+const CARD_VERSION = "0.5.1";
 const UNKNOWN = "unknown";
 const DOMAIN = "ezviz_nvr";
 
@@ -46,6 +46,7 @@ const TEXT = {
     cat_unknown: "Desconhecidos", category: "Categoria", categories: "Categorias", new_category: "Nova categoria", add: "Adicionar",
     confirm_delete_cat: "Apagar a categoria \"{name}\"? As pessoas nela passam para Desconhecidos.", up: "Subir", down: "Descer", delete: "Apagar",
     cat_hint: "As pessoas sem categoria aparecem em Desconhecidos.",
+    set_main: "⭐ Usar como cara principal", is_main: "⭐ Cara principal", main_auto: "Voltar à escolha automática", main_title: "Cara principal",
     close: "Fechar", zoom_hint: "Pinça, roda do rato ou duplo toque para ampliar",
     sort: "Ordenar", done: "Concluído", sort_hint: "Usa ◀ ▶ para mudar a posição de cada câmara.", earlier: "Mais à frente", later: "Mais atrás",
   },
@@ -63,6 +64,7 @@ const TEXT = {
     cat_unknown: "Unknown", category: "Category", categories: "Categories", new_category: "New category", add: "Add",
     confirm_delete_cat: "Delete the category \"{name}\"? Its people become Unknown.", up: "Move up", down: "Move down", delete: "Delete",
     cat_hint: "People without a category are listed under Unknown.",
+    set_main: "⭐ Use as main face", is_main: "⭐ Main face", main_auto: "Back to automatic choice", main_title: "Main face",
     close: "Close", zoom_hint: "Pinch, scroll or double-tap to zoom",
     sort: "Reorder", done: "Done", sort_hint: "Use ◀ ▶ to move each camera.", earlier: "Move earlier", later: "Move later",
   },
@@ -566,8 +568,9 @@ class EzvizNvrCard extends HTMLElement {
     else if (rows)
       body = `<div class="events">${rows
         .map(
-          (r, i) => `<button class="event occ" data-occ="${i}">
+          (r, i) => `<button class="event occ ${r.main ? "main" : ""}" data-occ="${i}">
             ${r.thumbnail ? `<img src="${r.thumbnail}" alt="">` : `<div class="snap off"></div>`}
+            ${r.main ? `<span class="main-star" title="${esc(t.main_title)}">⭐</span>` : ""}
             <div class="event-bar"><b>${esc(when(r.time))}</b><span>${esc(this._camName(r.camera))}${r.others?.length ? ` · ${esc(t.with)} ${esc(r.others.join(", "))}` : ""}</span></div></button>`
         )
         .join("")}</div>`;
@@ -584,6 +587,11 @@ class EzvizNvrCard extends HTMLElement {
             <input list="ezviz-names" data-assign-name data-field="assign:${esc(occ.face_id)}" autocomplete="off" placeholder="${esc(t.name_placeholder)}">
             <button data-assign>${esc(t.move)}</button>
             <button class="danger" data-remove-face>${esc(t.remove_face)}</button>
+          </div>
+          <div class="occ-actions" data-stop>
+            ${occ.main
+              ? `<span class="main-on">${esc(t.is_main)}</span>${person.cover_chosen ? `<button class="plain" data-main-auto>${esc(t.main_auto)}</button>` : ""}`
+              : `<button data-set-main>${esc(t.set_main)}</button>`}
           </div>
         </div>`
       : "";
@@ -851,6 +859,10 @@ class EzvizNvrCard extends HTMLElement {
       input.onkeydown = (ev) => {
         if (ev.key === "Enter") assign();
       };
+      const setMain = root.querySelector("[data-set-main]");
+      if (setMain) setMain.onclick = () => this._peopleAction({ type: "ezviz_nvr/faces/cover", person_id: pid, face_id: occ.face_id }, () => (this._zoomOcc = null));
+      const mainAuto = root.querySelector("[data-main-auto]");
+      if (mainAuto) mainAuto.onclick = () => this._peopleAction({ type: "ezviz_nvr/faces/cover", person_id: pid, face_id: null }, () => (this._zoomOcc = null));
       root.querySelector("[data-remove-face]").onclick = () =>
         this._peopleAction({ type: "ezviz_nvr/faces/delete", face_id: occ.face_id }, () => (this._zoomOcc = null));
     }
@@ -1222,6 +1234,10 @@ const STYLES = `
   .cat-row button { background:var(--panel2); color:var(--text); border:none; border-radius:8px; padding:6px 10px; cursor:pointer; font-family:inherit; font-size:13px; }
   .cat-row button[disabled] { opacity:.35; cursor:default; }
   .occ { aspect-ratio:1; }
+  .occ.main { box-shadow:inset 0 0 0 3px #ffcc4d; }
+  .main-star { position:absolute; top:6px; right:6px; font-size:16px; filter:drop-shadow(0 0 3px #000); }
+  .main-on { color:#ffcc4d; font-weight:600; }
+  .occ-actions button.plain { background:rgba(255,255,255,.15); color:#fff; }
   .avatar { width:40px; height:40px; border-radius:50%; object-fit:cover; }
   input.name, .occ-actions input { background:var(--panel2); color:var(--text); border:1px solid #3a4359; border-radius:10px; padding:7px 10px; font-family:inherit; font-size:15px; min-width:0; }
   input.name { flex:1 1 160px; max-width:260px; font-weight:600; }

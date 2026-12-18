@@ -346,7 +346,10 @@ class FaceIndex:
         for pid, faces in by_person.items():
             faces.sort(reverse=True)
             keep = KEEP_PER_NAMED if self._data["people"].get(pid, {}).get("name") else 0
+            main = self._data["people"].get(pid, {}).get("cover")
             for i, (when, fid) in enumerate(faces):
+                if fid == main:
+                    continue  # the main face chosen by the user stays
                 try:
                     old = datetime.fromisoformat(when) < cutoff
                 except ValueError:
@@ -410,6 +413,8 @@ class FaceIndex:
             for record in (*self._data["faces"].values(), *self._data["sightings"].values()):
                 if record["person"] == pid:
                     record["person"] = target
+            if not self._data["people"][target].get("cover") and self._data["people"][pid].get("cover"):
+                self._data["people"][target]["cover"] = self._data["people"][pid]["cover"]
             if not self._data["people"][target].get("category") and self._data["people"][pid].get("category"):
                 self._data["people"][target]["category"] = self._data["people"][pid]["category"]
             del self._data["people"][pid]
@@ -427,6 +432,23 @@ class FaceIndex:
         """The category id of a person, or "unknown" when it has none (or it was deleted)."""
         cid = self._data["people"].get(pid, {}).get("category")
         return cid if any(c["id"] == cid for c in self._data["categories"]) else UNKNOWN
+
+    def set_cover(self, pid: str, face_id: str | None) -> None:
+        """Choose the main face of a person (shown in the lists); None goes back to automatic."""
+        if pid not in self._data["people"]:
+            raise KeyError(pid)
+        if face_id is None:
+            self._data["people"][pid].pop("cover", None)
+        elif self._data["faces"].get(face_id, {}).get("person") == pid:
+            self._data["people"][pid]["cover"] = face_id
+        else:
+            raise ValueError(face_id)
+        self._save()
+
+    def cover(self, pid: str) -> str | None:
+        """The main face chosen for a person, while it is still one of theirs."""
+        fid = self._data["people"].get(pid, {}).get("cover")
+        return fid if fid and self._data["faces"].get(fid, {}).get("person") == pid else None
 
     def category_name(self, pid: str) -> str:
         """The category name of a person ("" when unknown), for automations."""
@@ -512,8 +534,10 @@ class FaceIndex:
         except OSError:
             return None
 
-    def _cover(self, faces: list[tuple[str, dict]]) -> str:
-        """The clearest face of a person, by detector score and size."""
+    def _cover(self, faces: list[tuple[str, dict]], pid: str | None = None) -> str:
+        """The main face chosen by the user, else the clearest face, by detector score and size."""
+        if pid and (chosen := self.cover(pid)):
+            return chosen
         return max(faces, key=lambda f: (f[1].get("score", 0) * min(f[1]["box"][2], f[1]["box"][3]), f[1].get("time") or ""))[0]
 
     def fill_thumbnails(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -544,7 +568,8 @@ class FaceIndex:
                     "first": times[0],
                     "last": visits[pid][-1][1] if visits.get(pid) else times[-1],
                     "cameras": sorted({f["camera"] for _, f in faces}),
-                    "thumbnail": self._cover(faces),
+                    "thumbnail": self._cover(faces, pid),
+                    "cover_chosen": self.cover(pid) is not None,
                 }
             )
         out.sort(key=lambda p: p["last"], reverse=True)
@@ -629,6 +654,7 @@ class FaceIndex:
     def occurrences(self, pid: str, limit: int = 300) -> list[dict[str, Any]]:
         """Faces of a person, newest first (thumbnail = face id)."""
         rows = sorted(((fid, f) for fid, f in self._data["faces"].items() if f["person"] == pid), key=lambda x: x[1].get("time") or "", reverse=True)
+        main = self._cover(rows, pid) if rows else None
         return [
             {
                 "face_id": fid,
@@ -636,6 +662,7 @@ class FaceIndex:
                 "camera": face["camera"],
                 "title": self._data["events"].get(face["event"], {}).get("title"),
                 "similarity": face.get("similarity"),
+                "main": fid == main,
                 "box": face["box"],
                 "thumbnail": fid,
                 "picture": f"{PICTURE_URL}/{face['event']}",
@@ -739,6 +766,21 @@ def async_register_websocket(hass: HomeAssistant, get_index) -> None:
             return
         connection.send_result(msg["id"], {"person_id": msg["person_id"], "category": index.category(msg["person_id"])})
 
+    @websocket_api.websocket_command({vol.Required("type"): "ezviz_nvr/faces/cover", vol.Required("person_id"): str, vol.Optional("face_id"): vol.Any(str, None)})
+    @callback
+    def ws_cover(hass, connection, msg):
+        if (index := _index(connection, msg)) is None:
+            return
+        try:
+            index.set_cover(msg["person_id"], msg.get("face_id"))
+        except KeyError:
+            connection.send_error(msg["id"], "not_found", "Unknown person")
+            return
+        except ValueError:
+            connection.send_error(msg["id"], "not_found", "This face is not one of this person's")
+            return
+        connection.send_result(msg["id"], {"person_id": msg["person_id"], "face_id": index.cover(msg["person_id"])})
+
     @websocket_api.websocket_command(
         {
             vol.Required("type"): "ezviz_nvr/faces/category_save",
@@ -817,5 +859,5 @@ def async_register_websocket(hass: HomeAssistant, get_index) -> None:
             return
         connection.send_result(msg["id"], index.stats(msg["period"], msg["count"], msg.get("person_id")))
 
-    for command in (ws_people, ws_person, ws_rename, ws_category, ws_category_save, ws_category_delete, ws_assign, ws_delete, ws_scan, ws_stats):
+    for command in (ws_people, ws_person, ws_rename, ws_category, ws_cover, ws_category_save, ws_category_delete, ws_assign, ws_delete, ws_scan, ws_stats):
         websocket_api.async_register_command(hass, command)

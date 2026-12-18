@@ -172,6 +172,9 @@ when last. Open a person to:
   scroll or double-tap to zoom). From there:
   - **Move to** puts a face that went to the wrong person under the right name.
   - **Remove face** deletes it.
+- **Choose their main face**: open an occurrence and press **⭐ Use as main
+  face**. That face is then the person's picture in every list and is never
+  deleted by the retention. Without a choice, the clearest face is used.
 - **Choose their category** (Family, Friends, ...). People without a
   category are **Unknown**.
 - **Delete the person** with all their faces (administrators only).

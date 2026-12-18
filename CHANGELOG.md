@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1
+
+- **Main face of a person**: in an open occurrence, **⭐ Use as main face**
+  makes that face the person's picture in the People list, the statistics
+  and their page. It is marked with ⭐ among the occurrences, is kept when the
+  older faces are deleted, and **Back to automatic choice** undoes it.
+  Without a choice the clearest face is used, as before
+
 ## 0.5.0
 
 - **Categories of people**: each person can be put in a category, and the
