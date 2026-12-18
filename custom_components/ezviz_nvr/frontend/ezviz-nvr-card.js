@@ -27,7 +27,8 @@
  * the cloud cameras saw, with every occurrence, and lets you name each person.
  */
 
-const CARD_VERSION = "0.4.7";
+const CARD_VERSION = "0.5.0";
+const UNKNOWN = "unknown";
 const DOMAIN = "ezviz_nvr";
 
 const TEXT = {
@@ -42,6 +43,9 @@ const TEXT = {
     last_seen: "Última vez", scan: "Analisar agora", scanning: "A analisar…", last_scan: "Última análise", name_placeholder: "Nome da pessoa",
     save: "Guardar", delete_person: "Apagar pessoa", confirm_delete: "Apagar esta pessoa e todas as suas caras?", not_this: "Não é esta pessoa? Mover para:",
     move: "Mover", remove_face: "Remover cara", with: "com", merged: "Juntou-se à pessoa com o mesmo nome.", all: "Todas", named: "Com nome",
+    cat_unknown: "Desconhecidos", category: "Categoria", categories: "Categorias", new_category: "Nova categoria", add: "Adicionar",
+    confirm_delete_cat: "Apagar a categoria \"{name}\"? As pessoas nela passam para Desconhecidos.", up: "Subir", down: "Descer", delete: "Apagar",
+    cat_hint: "As pessoas sem categoria aparecem em Desconhecidos.",
     close: "Fechar", zoom_hint: "Pinça, roda do rato ou duplo toque para ampliar",
     sort: "Ordenar", done: "Concluído", sort_hint: "Usa ◀ ▶ para mudar a posição de cada câmara.", earlier: "Mais à frente", later: "Mais atrás",
   },
@@ -56,6 +60,9 @@ const TEXT = {
     last_seen: "Last seen", scan: "Scan now", scanning: "Scanning…", last_scan: "Last scan", name_placeholder: "Person's name",
     save: "Save", delete_person: "Delete person", confirm_delete: "Delete this person and all their faces?", not_this: "Not this person? Move to:",
     move: "Move", remove_face: "Remove face", with: "with", merged: "Merged with the person of the same name.", all: "All", named: "Named",
+    cat_unknown: "Unknown", category: "Category", categories: "Categories", new_category: "New category", add: "Add",
+    confirm_delete_cat: "Delete the category \"{name}\"? Its people become Unknown.", up: "Move up", down: "Move down", delete: "Delete",
+    cat_hint: "People without a category are listed under Unknown.",
     close: "Close", zoom_hint: "Pinch, scroll or double-tap to zoom",
     sort: "Reorder", done: "Done", sort_hint: "Use ◀ ▶ to move each camera.", earlier: "Move earlier", later: "Move later",
   },
@@ -447,6 +454,57 @@ class EzvizNvrCard extends HTMLElement {
     return this._hass.states[entity]?.attributes.friendly_name || entity;
   }
 
+  /** The user's categories ([{id, name}]) then Unknown, for filters and pickers. */
+  get _cats() {
+    return [...(this._people?.categories || []), { id: UNKNOWN, name: this._t.cat_unknown }];
+  }
+
+  /** Category id of a person or stats row (unknown when none or deleted). */
+  _cat(p) {
+    return this._cats.some((c) => c.id === p?.category) ? p.category : UNKNOWN;
+  }
+
+  _catName(id) {
+    return this._cats.find((c) => c.id === id)?.name || this._t.cat_unknown;
+  }
+
+  _inFilter(p) {
+    const filter = this._cats.some((c) => c.id === this._peopleFilter) ? this._peopleFilter : "all";
+    return filter === "all" || this._cat(p) === filter;
+  }
+
+  /** Filter buttons: All, then one per category with how many people it holds. */
+  _catSeg(people, editable = true) {
+    const t = this._t;
+    const filter = this._cats.some((c) => c.id === this._peopleFilter) ? this._peopleFilter : "all";
+    const n = (id) => people.filter((p) => id === "all" || this._cat(p) === id).length;
+    const seg = (id, name) => `<button data-filter="${esc(id)}" class="${filter === id ? "on" : ""}">${esc(name)} <small>${n(id)}</small></button>`;
+    const edit = editable && this._hass?.user?.is_admin ? `<button data-edit-cats class="${this._editCats ? "on" : ""}" title="${esc(t.categories)}">⚙</button>` : "";
+    return `<div class="seg cats">${seg("all", t.all)}${this._cats.map((c) => seg(c.id, c.name)).join("")}${edit}</div>`;
+  }
+
+  /** Category editor (administrators): rename, reorder, delete, add. */
+  _catEditor() {
+    if (!this._editCats) return "";
+    const t = this._t;
+    const cats = this._people?.categories || [];
+    const draft = (key, value) => this._drafts?.[key] ?? value;
+    return `<div class="cat-editor">
+      ${cats
+        .map(
+          (c, i) => `<div class="cat-row">
+            <input data-field="cat:${esc(c.id)}" data-cat-name="${esc(c.id)}" value="${esc(draft(`cat:${c.id}`, c.name))}" maxlength="40" autocomplete="off">
+            <button data-cat-move="${esc(c.id)}:${i - 1}" ${i ? "" : "disabled"} title="${esc(t.up)}">▲</button>
+            <button data-cat-move="${esc(c.id)}:${i + 1}" ${i < cats.length - 1 ? "" : "disabled"} title="${esc(t.down)}">▼</button>
+            <button data-cat-save="${esc(c.id)}">${esc(t.save)}</button>
+            <button class="danger" data-cat-delete="${esc(c.id)}">${esc(t.delete)}</button></div>`
+        )
+        .join("")}
+      <div class="cat-row"><input data-field="cat:new" data-cat-new value="${esc(draft("cat:new", ""))}" maxlength="40" placeholder="${esc(t.new_category)}" autocomplete="off">
+        <button data-cat-add>${esc(t.add)}</button></div>
+      <div class="hint">${esc(t.cat_hint)}${this._notice ? ` · ${esc(this._notice)}` : ""}</div></div>`;
+  }
+
   async _loadPeople(quiet) {
     try {
       this._people = await this._hass.callWS({ type: "ezviz_nvr/faces/people" });
@@ -474,24 +532,24 @@ class EzvizNvrCard extends HTMLElement {
     const t = this._t;
     const data = this._people;
     const st = data?.status;
-    const filter = this._peopleFilter || "all";
-    const list = (data?.people || []).filter((p) => filter === "all" || p.name);
+    const list = (data?.people || []).filter((p) => this._inFilter(p));
     const body = !data
       ? `<div class="hint">${esc(this._peopleError || t.loading)}</div>`
       : !list.length
         ? `<div class="hint">${esc(t.no_people)}</div>`
         : `<div class="people">${list
             .map(
-              (p) => `<button class="person ${p.name ? "named" : ""}" data-person="${esc(p.id)}">
+              (p) => `<button class="person ${p.name ? "named" : ""} cat-${this._cat(p)}" data-person="${esc(p.id)}">
                 ${p.thumbnail ? `<img src="${p.thumbnail}" alt="">` : `<div class="snap off"></div>`}
                 <div class="person-name">${esc(this._personLabel(p))}</div>
+                <div class="cat-tag">${esc(this._catName(this._cat(p)))}</div>
                 <div class="person-meta">${p.count} ${esc(t.seen)} · ${esc(when(p.last))}</div></button>`
             )
             .join("")}</div>`;
-    const seg = (f) => `<button data-filter="${f}" class="${filter === f ? "on" : ""}">${esc(t[f])}</button>`;
     return `
-      <div class="head"><button class="back" data-back>‹ ${esc(t.back)}</button><b>${esc(t.people)}</b>
-        <div class="seg">${seg("all")}${seg("named")}</div></div>
+      <div class="head"><button class="back" data-back>‹ ${esc(t.back)}</button><b>${esc(t.people)}</b></div>
+      ${this._catSeg(data?.people || [])}
+      ${this._catEditor()}
       <div class="timeline-head"><span class="hint">${st ? `${esc(t.last_scan)}: ${esc(when(st.last_scan))}${st.error ? ` · ⚠ ${esc(st.error)}` : ""}` : ""}</span>
         <span class="spacer"></span><button data-stats-view>📊 ${esc(t.stats)}</button><button data-scan ${this._scanning || st?.scanning ? "disabled" : ""}>${esc(this._scanning || st?.scanning ? t.scanning : t.scan)}</button></div>
       ${body}`;
@@ -536,6 +594,9 @@ class EzvizNvrCard extends HTMLElement {
         <button class="save" data-save>${esc(t.save)}</button>
         <span class="spacer"></span>
         <button class="back danger" data-delete-person>${esc(t.delete_person)}</button></div>
+      <div class="cat-pick"><span>${esc(t.category)}:</span><div class="seg cats">${this._cats.map(
+        (c) => `<button data-category="${esc(c.id)}" class="${this._cat(person) === c.id ? "on" : ""}">${esc(c.name)}</button>`
+      ).join("")}</div></div>
       <div class="hint">${person.count} ${esc(t.seen)} · ${esc(t.last_seen)}: ${esc(when(person.last))}${this._notice ? ` · ${esc(this._notice)}` : ""}</div>
       ${this._personStats(pid)}
       ${body}
@@ -626,8 +687,7 @@ class EzvizNvrCard extends HTMLElement {
     const period = this._period;
     const data = this._stat(`all:${period}`, { period, count: this._periodCount(period) });
     const thumbs = Object.fromEntries((this._people?.people || []).map((p) => [p.id, p]));
-    const filter = this._peopleFilter || "all";
-    const rows = (data?.people || []).filter((r) => r.visits.some(Boolean) && (filter === "all" || r.name));
+    const rows = (data?.people || []).filter((r) => r.visits.some(Boolean) && this._inFilter(r));
     const nowLabel = { day: t.this_day, week: t.this_week, month: t.this_month }[period];
     let body = `<div class="hint">${esc(data?.error || t.loading)}</div>`;
     if (data?.people)
@@ -646,10 +706,10 @@ class EzvizNvrCard extends HTMLElement {
               })
               .join("")}</div>`
         : `<div class="hint">${esc(t.no_stats)}</div>`;
-    const seg = (f) => `<button data-filter="${f}" class="${filter === f ? "on" : ""}">${esc(t[f])}</button>`;
     return `
       <div class="head"><button class="back" data-people>‹ ${esc(t.people)}</button><b>📊 ${esc(t.stats)}</b>
-        <span class="spacer"></span>${this._periodSeg()}<div class="seg">${seg("all")}${seg("named")}</div></div>
+        <span class="spacer"></span>${this._periodSeg()}</div>
+      ${this._catSeg((data?.people || []).filter((r) => r.visits.some(Boolean)), false)}
       ${body}`;
   }
 
@@ -711,6 +771,35 @@ class EzvizNvrCard extends HTMLElement {
       input.addEventListener("input", () => ((this._drafts ??= {})[input.dataset.field] = input.value));
       input.addEventListener("click", (ev) => ev.stopPropagation());
     });
+    const editCats = root.querySelector("[data-edit-cats]");
+    if (editCats) editCats.onclick = () => ((this._editCats = !this._editCats), (this._notice = null), this._render());
+    const saveCat = (id, position) => {
+      const cat = (this._people?.categories || []).find((c) => c.id === id);
+      const input = root.querySelector(`[data-cat-name="${CSS.escape(id)}"]`);
+      const msg = { type: "ezviz_nvr/faces/category_save", category_id: id, name: (input?.value || cat?.name || "").trim() };
+      if (position != null) msg.position = position;
+      if (msg.name) this._peopleAction(msg, () => (this._notice = null));
+    };
+    root.querySelectorAll("[data-cat-save]").forEach((b) => (b.onclick = () => saveCat(b.dataset.catSave)));
+    root.querySelectorAll("[data-cat-name]").forEach((i) => i.addEventListener("keydown", (ev) => ev.key === "Enter" && saveCat(i.dataset.catName)));
+    root.querySelectorAll("[data-cat-move]").forEach((b) => {
+      const [id, pos] = b.dataset.catMove.split(":");
+      b.onclick = () => saveCat(id, Number(pos));
+    });
+    root.querySelectorAll("[data-cat-delete]").forEach(
+      (b) =>
+        (b.onclick = () => {
+          if (!confirm(this._t.confirm_delete_cat.replace("{name}", this._catName(b.dataset.catDelete)))) return;
+          if (this._peopleFilter === b.dataset.catDelete) this._peopleFilter = "all";
+          this._peopleAction({ type: "ezviz_nvr/faces/category_delete", category_id: b.dataset.catDelete });
+        })
+    );
+    const newCat = root.querySelector("[data-cat-new]");
+    const addCat = () => newCat.value.trim() && this._peopleAction({ type: "ezviz_nvr/faces/category_save", name: newCat.value.trim() }, () => (this._notice = null));
+    if (newCat) {
+      root.querySelector("[data-cat-add]").onclick = addCat;
+      newCat.addEventListener("keydown", (ev) => ev.key === "Enter" && addCat());
+    }
     const name = root.querySelector("[data-name]");
     if (!pid || !name) return; // the person may be gone (merged or deleted): the list is shown instead
     const save = () => {
@@ -722,6 +811,9 @@ class EzvizNvrCard extends HTMLElement {
       });
     };
     root.querySelector("[data-save]").onclick = save;
+    root.querySelectorAll("[data-category]").forEach(
+      (b) => (b.onclick = () => this._peopleAction({ type: "ezviz_nvr/faces/category", person_id: pid, category: b.dataset.category }))
+    );
     name.onkeydown = (ev) => {
       if (ev.key === "Enter") save();
     };
@@ -1118,6 +1210,17 @@ const STYLES = `
   .person.named { box-shadow:inset 0 0 0 2px var(--accent); }
   .person-name { margin-top:6px; font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .person-meta { font-size:11px; color:var(--muted); margin-top:2px; }
+  .seg.cats { margin:8px 0 0; flex-wrap:wrap; max-width:100%; }
+  .seg.cats small { opacity:.7; margin-left:3px; }
+  .cat-pick { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:8px; font-size:13px; color:var(--muted); }
+  .cat-pick .seg.cats { margin:0; }
+  .cat-tag { display:inline-block; margin-top:4px; font-size:10px; padding:1px 7px; border-radius:6px; background:var(--panel2); color:var(--muted); }
+  .person:not(.cat-unknown) .cat-tag { background:#2a3d5e; color:#d3e3ff; }
+  .cat-editor { background:var(--panel); border-radius:12px; padding:10px; margin-top:8px; display:flex; flex-direction:column; gap:6px; }
+  .cat-row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  .cat-row input { flex:1 1 140px; max-width:260px; background:var(--panel2); color:var(--text); border:1px solid #3a4359; border-radius:10px; padding:6px 10px; font-family:inherit; font-size:14px; }
+  .cat-row button { background:var(--panel2); color:var(--text); border:none; border-radius:8px; padding:6px 10px; cursor:pointer; font-family:inherit; font-size:13px; }
+  .cat-row button[disabled] { opacity:.35; cursor:default; }
   .occ { aspect-ratio:1; }
   .avatar { width:40px; height:40px; border-radius:50%; object-fit:cover; }
   input.name, .occ-actions input { background:var(--panel2); color:var(--text); border:1px solid #3a4359; border-radius:10px; padding:7px 10px; font-family:inherit; font-size:15px; min-width:0; }

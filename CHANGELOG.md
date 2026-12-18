@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0
+
+- **Categories of people**: each person can be put in a category, and the
+  People view (and Statistics) filters by category, with how many people each
+  one holds. People without a category are listed as **Unknown**
+- The categories are chosen by the user: **⚙** in the People view
+  (administrators) adds, renames, reorders and deletes them. The first ones
+  are Family, Friends, Acquaintances and Neighbours (in Portuguese when Home
+  Assistant is in Portuguese)
+- The `ezviz_nvr_face_detected` event carries `category` and `category_name`,
+  so automations can, for example, only announce unknown people
+- The "Named" filter is replaced by the category filter
+
 ## 0.4.7
 
 - **↕ Reorder** button in the card (administrators) to choose the order of

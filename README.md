@@ -172,7 +172,17 @@ when last. Open a person to:
   scroll or double-tap to zoom). From there:
   - **Move to** puts a face that went to the wrong person under the right name.
   - **Remove face** deletes it.
+- **Choose their category** (Family, Friends, ...). People without a
+  category are **Unknown**.
 - **Delete the person** with all their faces (administrators only).
+
+**Categories**: the buttons at the top of the People view show everyone or
+only one category, with how many people each holds. The categories are yours
+to choose: **⚙** (administrators) opens the editor to add, rename, reorder or
+delete them. They start as Family, Friends, Acquaintances and Neighbours
+(Família, Amigos, Conhecidos, Vizinhos when Home Assistant is in Portuguese).
+Deleting a category moves its people to Unknown. The Statistics view has the
+same filter.
 
 **Statistics**: **📊 Statistics** in the People view shows how often each
 person came:
@@ -204,7 +214,10 @@ actions:
 ```
 
 The event data has `person_id`, `name` (`#7` for an unnamed person), `named`,
-`new_person`, `camera`, `time` and `face_id`.
+`category` (the category id, or `unknown`), `category_name` (empty when
+unknown), `new_person`, `camera`, `time` and `face_id`. For example, to be
+told only about people you do not know, add the condition
+`{{ trigger.event.data.category == 'unknown' }}`.
 
 **Privacy and resources**
 - Everything stays in Home Assistant:

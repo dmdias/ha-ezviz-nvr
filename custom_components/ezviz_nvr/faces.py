@@ -4,7 +4,8 @@ Every few minutes the new events of the cloud cameras are read through the
 EZVIZ integration. Each event picture is searched for faces; each face gets a
 feature vector and joins the person whose earlier faces are most similar, or
 starts a new, unnamed person. Names are set by the user; giving two people
-the same name merges them.
+the same name merges them. Each person can be put in a category (the user
+manages the list: family, friends, neighbours...); people without one are unknown.
 
 Everything stays in Home Assistant: the index in ``.storage/ezviz_nvr.faces``
 and the pictures in ``<config>/ezviz_nvr/faces``.
@@ -52,6 +53,11 @@ PROCESSED_PER_CAMERA = 3000
 FRESH_EVENT = timedelta(minutes=15)  # older events (backfill) do not fire EVENT_FACE
 VISIT_GAP = timedelta(minutes=15)  # sightings of a person closer than this are one visit
 SIGHTINGS_KEEP = timedelta(days=3 * 366)  # sightings (no picture) outlive the faces, for statistics
+UNKNOWN = "unknown"  # people without a category
+DEFAULT_CATEGORIES = {  # created once; the user adds, renames and deletes them in the card
+    "pt": ["Família", "Amigos", "Conhecidos", "Vizinhos"],
+    "en": ["Family", "Friends", "Acquaintances", "Neighbours"],
+}
 
 
 def _key(*parts: str) -> str:
@@ -135,6 +141,10 @@ class FaceIndex:
         self._data = await self._store.async_load() or {}
         for name, default in (("people", {}), ("faces", {}), ("events", {}), ("processed", {}), ("sightings", {}), ("next_num", 1)):
             self._data.setdefault(name, default)
+        if "categories" not in self._data:
+            names = DEFAULT_CATEGORIES.get(str(self.hass.config.language or "en")[:2], DEFAULT_CATEGORIES["en"])
+            self._data["categories"] = [{"id": uuid.uuid4().hex[:8], "name": name} for name in names]
+            self._save()
         if self._data.get("times") != 2:
             self._fix_times()
         # Sightings: when each face was seen (kept after the face itself is deleted)
@@ -294,7 +304,7 @@ class FaceIndex:
             self.hass.bus.async_fire(
                 EVENT_FACE,
                 {"person_id": person, "name": self.label(person), "named": bool(self._data["people"][person].get("name")),
-                 "new_person": new_person, "camera": face["camera"], "time": face["time"], "face_id": face_id},
+                 "category": self.category(person), "category_name": self.category_name(person), "new_person": new_person, "camera": face["camera"], "time": face["time"], "face_id": face_id},
             )
 
     # ----- matching -----
@@ -400,12 +410,71 @@ class FaceIndex:
             for record in (*self._data["faces"].values(), *self._data["sightings"].values()):
                 if record["person"] == pid:
                     record["person"] = target
+            if not self._data["people"][target].get("category") and self._data["people"][pid].get("category"):
+                self._data["people"][target]["category"] = self._data["people"][pid]["category"]
             del self._data["people"][pid]
             pid = target
         else:
             self._data["people"][pid]["name"] = name
         self._save()
         return pid
+
+    def categories(self) -> list[dict[str, str]]:
+        """The categories, in the user's order: [{id, name}]."""
+        return [dict(c) for c in self._data["categories"]]
+
+    def category(self, pid: str) -> str:
+        """The category id of a person, or "unknown" when it has none (or it was deleted)."""
+        cid = self._data["people"].get(pid, {}).get("category")
+        return cid if any(c["id"] == cid for c in self._data["categories"]) else UNKNOWN
+
+    def category_name(self, pid: str) -> str:
+        """The category name of a person ("" when unknown), for automations."""
+        cid = self.category(pid)
+        return next((c["name"] for c in self._data["categories"] if c["id"] == cid), "")
+
+    def set_category(self, pid: str, category: str) -> None:
+        """Put a person in a category; "unknown" clears it."""
+        if pid not in self._data["people"]:
+            raise KeyError(pid)
+        if category == UNKNOWN:
+            self._data["people"][pid].pop("category", None)
+        elif any(c["id"] == category for c in self._data["categories"]):
+            self._data["people"][pid]["category"] = category
+        else:
+            raise ValueError(category)
+        self._save()
+
+    def save_category(self, name: str, category_id: str | None = None, position: int | None = None) -> str:
+        """Create a category, or rename / move one. Returns its id."""
+        name = name.strip()
+        cats = self._data["categories"]
+        if not name:
+            raise ValueError("empty name")
+        if any(c["name"].casefold() == name.casefold() and c["id"] != category_id for c in cats):
+            raise ValueError("name in use")
+        if category_id is None:
+            category_id = uuid.uuid4().hex[:8]
+            cats.append({"id": category_id, "name": name})
+        else:
+            cat = next((c for c in cats if c["id"] == category_id), None)
+            if cat is None:
+                raise KeyError(category_id)
+            cat["name"] = name
+        if position is not None:
+            cat = next(c for c in cats if c["id"] == category_id)
+            cats.remove(cat)
+            cats.insert(max(0, min(position, len(cats))), cat)
+        self._save()
+        return category_id
+
+    def delete_category(self, category_id: str) -> None:
+        """Delete a category; its people become unknown."""
+        self._data["categories"] = [c for c in self._data["categories"] if c["id"] != category_id]
+        for info in self._data["people"].values():
+            if info.get("category") == category_id:
+                info.pop("category", None)
+        self._save()
 
     def assign(self, face_id: str, name: str) -> str:
         """Move one face to the person with this name (a new person when no one has it)."""
@@ -470,6 +539,7 @@ class FaceIndex:
                     "id": pid,
                     "name": info.get("name", ""),
                     "label": self.label(pid),
+                    "category": self.category(pid),
                     "count": len(visits.get(pid, [])),
                     "first": times[0],
                     "last": visits[pid][-1][1] if visits.get(pid) else times[-1],
@@ -545,6 +615,7 @@ class FaceIndex:
                     "id": pid,
                     "name": info.get("name", ""),
                     "label": self.label(pid),
+                    "category": self.category(pid),
                     "visits": v_counts,
                     "events": e_counts,
                     "total_visits": len(visits),
@@ -630,7 +701,7 @@ def async_register_websocket(hass: HomeAssistant, get_index) -> None:
         if (index := _index(connection, msg)) is None:
             return
         people = await hass.async_add_executor_job(index.fill_thumbnails, index.people())
-        connection.send_result(msg["id"], {"people": people, "status": index.status()})
+        connection.send_result(msg["id"], {"people": people, "categories": index.categories(), "status": index.status()})
 
     @websocket_api.websocket_command({vol.Required("type"): "ezviz_nvr/faces/person", vol.Required("person_id"): str})
     @websocket_api.async_response
@@ -652,6 +723,53 @@ def async_register_websocket(hass: HomeAssistant, get_index) -> None:
             connection.send_result(msg["id"], {"person_id": index.rename(msg["person_id"], msg["name"])})
         except KeyError:
             connection.send_error(msg["id"], "not_found", "Unknown person")
+
+    @websocket_api.websocket_command({vol.Required("type"): "ezviz_nvr/faces/category", vol.Required("person_id"): str, vol.Required("category"): str})
+    @callback
+    def ws_category(hass, connection, msg):
+        if (index := _index(connection, msg)) is None:
+            return
+        try:
+            index.set_category(msg["person_id"], msg["category"])
+        except KeyError:
+            connection.send_error(msg["id"], "not_found", "Unknown person")
+            return
+        except ValueError:
+            connection.send_error(msg["id"], "not_found", "Unknown category")
+            return
+        connection.send_result(msg["id"], {"person_id": msg["person_id"], "category": index.category(msg["person_id"])})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): "ezviz_nvr/faces/category_save",
+            vol.Required("name"): vol.All(str, vol.Length(min=1, max=40)),
+            vol.Optional("category_id"): str,
+            vol.Optional("position"): vol.All(int, vol.Range(min=0)),
+        }
+    )
+    @websocket_api.require_admin
+    @callback
+    def ws_category_save(hass, connection, msg):
+        if (index := _index(connection, msg)) is None:
+            return
+        try:
+            cid = index.save_category(msg["name"], msg.get("category_id"), msg.get("position"))
+        except KeyError:
+            connection.send_error(msg["id"], "not_found", "Unknown category")
+            return
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid", "A category with this name already exists" if "in use" in str(err) else "Empty name")
+            return
+        connection.send_result(msg["id"], {"category_id": cid, "categories": index.categories()})
+
+    @websocket_api.websocket_command({vol.Required("type"): "ezviz_nvr/faces/category_delete", vol.Required("category_id"): str})
+    @websocket_api.require_admin
+    @callback
+    def ws_category_delete(hass, connection, msg):
+        if (index := _index(connection, msg)) is None:
+            return
+        index.delete_category(msg["category_id"])
+        connection.send_result(msg["id"], {"categories": index.categories()})
 
     @websocket_api.websocket_command({vol.Required("type"): "ezviz_nvr/faces/assign", vol.Required("face_id"): str, vol.Required("name"): str})
     @callback
@@ -699,5 +817,5 @@ def async_register_websocket(hass: HomeAssistant, get_index) -> None:
             return
         connection.send_result(msg["id"], index.stats(msg["period"], msg["count"], msg.get("person_id")))
 
-    for command in (ws_people, ws_person, ws_rename, ws_assign, ws_delete, ws_scan, ws_stats):
+    for command in (ws_people, ws_person, ws_rename, ws_category, ws_category_save, ws_category_delete, ws_assign, ws_delete, ws_scan, ws_stats):
         websocket_api.async_register_command(hass, command)
